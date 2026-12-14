@@ -212,6 +212,36 @@ Before do |scenario|
   $feature_scope = current_feature_file.split(%r{(\.feature|/)})[-2]
 end
 
+# bsc#1291946: report_db_sslrootcert is empty on the hub after some deployments, which breaks
+# the hub reporting task ("Could not open SSL root certificate file null"). Log the scenario
+# after which the value changes on the server (and on server2 when present), with the
+# rhn.conf backups and the spacewalk-setup answers to tell a re-init from an edit.
+REPORT_CA_CHECK = "grep -E '^report_db_sslrootcert' /etc/rhn/rhn.conf || echo '<key absent>'".freeze
+REPORT_CA_EVIDENCE = [
+  'ls -l --time-style=full-iso /etc/rhn | grep rhn.conf',
+  "grep -E '^(db-ca-cert|report-db-ca-cert)' /root/spacewalk-answers"
+].freeze
+# Intentional global state: the probe compares each scenario's value with the previous one.
+$last_report_ca = {}
+
+After do |scenario|
+  %w[server server2].each do |host|
+    next if ENV[host.upcase].to_s.empty?
+
+    node = get_target(host)
+    out, code = node.run(REPORT_CA_CHECK, check_errors: false, timeout: 30)
+    value = code.zero? ? out.to_s.strip : '<check failed>'
+    next if value == $last_report_ca[host]
+
+    log "report_db_sslrootcert on #{host} after '#{scenario.name}' (#{scenario.location}): " \
+        "#{$last_report_ca[host].inspect} -> #{value.inspect}"
+    REPORT_CA_EVIDENCE.each { |cmd| log node.run(cmd, check_errors: false, timeout: 30).first }
+    $last_report_ca[host] = value
+  end
+rescue StandardError => e
+  warn "report_db_sslrootcert check skipped: #{e.message}" # a probe must never fail a scenario
+end
+
 # Embed a screenshot after each failed scenario
 After do |scenario|
   current_epoch = Time.now.to_i
